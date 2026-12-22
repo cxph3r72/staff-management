@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{title}} — Учёт сотрудников</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="layout">
+    <aside>
+      <div class="brand">Учёт сотрудников<small>Администрирование персонала</small></div>
+      <nav aria-label="Разделы">{{links}}</nav>
+      <div class="connection"><strong>PostgreSQL</strong>База данных: {{database}}</div>
+    </aside>
+    <main>
+      {{notice}}
+      {{body}}
+    </main>
+  </div>
+</body>
+</html>

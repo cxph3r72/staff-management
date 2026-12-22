@@ -1,0 +1,16 @@
+<div class="top">
+  <div>
+    <h1>Отчёты и статистика</h1>
+    <p class="sub">Сводные данные из PostgreSQL</p>
+  </div>
+  <a class="btn" href="/reports/export">Скачать CSV</a>
+</div>
+{{kpis}}
+<div class="card chartcard">
+  <h2>Фонд окладов по отделам, ₽/мес.</h2>
+  {{bars}}
+</div>
+<div class="heading"><h2>Состав отделов</h2></div>
+{{departments}}
+<div class="heading"><h2>Должности</h2></div>
+{{positions}}

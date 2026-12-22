@@ -38,24 +38,30 @@ function sql(statement, params={}) {
   return new Promise((resolve,reject)=>{
     const args=['-X','-w','-q','-A','-t','-v','ON_ERROR_STOP=1','-v','VERBOSITY=verbose',
       '-h',process.env.PGHOST||'localhost','-p',process.env.PGPORT||'5432','-U',process.env.PGUSER||'postgres','-d',process.env.PGDATABASE||'staff'];
-    for (const [k,v] of Object.entries(params)) args.push('-v',k+'='+String(v??''));
     const child=spawn(PSQL,args,{windowsHide:true,env:{...process.env,PGCLIENTENCODING:'UTF8',PGCONNECT_TIMEOUT:'5'},stdio:['pipe','pipe','pipe']});
     let out='',err='';
     child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8');
     child.stdout.on('data',d=>out+=d);child.stderr.on('data',d=>err+=d);
     child.on('error',reject);child.stdin.on('error',()=>{});
     child.on('close',code=>code===0?resolve(out.trim()):reject(new Error(err||'Ошибка подключения')));
-    child.stdin.end(statement+';\n');
+    // Значения передаются через stdin байтами UTF-8 в виде \xNN:
+    // аргументы командной строки Windows портят русский текст.
+    const hex=v=>[...Buffer.from(String(v??''),'utf8')].map(x=>'\\x'+x.toString(16).padStart(2,'0')).join('');
+    const vars=Object.entries(params).map(([k,v])=>'\\set '+k+" '"+hex(v)+"'\n").join('');
+    child.stdin.end(vars+statement+';\n');
   });
 }
 async function rows(query,params={}) {
   return JSON.parse(await sql("SELECT COALESCE(json_agg(t), '[]'::json) FROM ("+query+") t",params));
 }
-const join = `SELECT e.id, concat_ws(' ',e.last_name,e.first_name,e.middle_name) AS fio,
-  d.name AS department,p.title AS position,p.salary,dm.hired_on,dm.role
-  FROM employees e LEFT JOIN department_members dm ON e.id=dm.employee_id
-  LEFT JOIN departments d ON d.id=dm.department_id LEFT JOIN positions p ON p.id=dm.position_id
-  ORDER BY d.name NULLS LAST,e.last_name`;
+const metricsQuery = `SELECT COUNT(*) AS employees_total, COUNT(department_id) AS assigned,
+  COUNT(*)-COUNT(department_id) AS unassigned,
+  (SELECT COUNT(*) FROM departments) AS departments_total,
+  (SELECT COUNT(*) FROM positions) AS positions_total,
+  COALESCE(SUM(salary),0) AS payroll, ROUND(AVG(salary),2) AS avg_salary
+  FROM staff_directory`;
+const departmentQuery = 'SELECT * FROM department_summary ORDER BY payroll DESC, department';
+const positionQuery = 'SELECT * FROM position_summary ORDER BY employees_count DESC, position';
 const refQueries={employees:"SELECT id, concat_ws(' ',last_name,first_name,middle_name) AS label FROM employees ORDER BY last_name",
  departments:'SELECT id,name AS label FROM departments ORDER BY name', positions:'SELECT id,title AS label FROM positions ORDER BY title'};
 async function optionsFor(cfg) {
@@ -78,31 +84,60 @@ function errorText(err) {
   if(/23502|22P02|22001|22007|22003/.test(s)) return 'Проверьте обязательные поля, длину и формат значений.';
   if(/password|authentication|no password|28P01/i.test(s)) return 'Не удалось войти в PostgreSQL. Проверьте пароль и пользователя при запуске.';
   if(/ENOENT/i.test(s)) return 'Не найден psql. Установите PostgreSQL или укажите PSQL_PATH.';
-  if(/42P01/.test(s)) return 'В базе staff нет нужной таблицы. Проверьте схему public в DBeaver.';
+  if(/42P01|42883/.test(s)) return 'Не найден объект базы. Проверьте таблицы и выполните analytics.sql на базе staff.';
   return 'Не удалось выполнить операцию. Проверьте подключение к PostgreSQL и введённые данные.';
 }
-const css=`
-*{box-sizing:border-box}body{margin:0;background:#f4f6fa;color:#19283b;font-family:Segoe UI,Arial,sans-serif;font-size:15px}
-header{background:#16334d;color:white;padding:23px 4%;display:flex;align-items:center;justify-content:space-between;gap:18px}header strong{font-size:21px}
-header small{color:#c9d7e3}nav{background:white;border-bottom:1px solid #dfe6ed;display:flex;gap:8px;flex-wrap:wrap;padding:13px 4%}
-nav a{padding:10px 15px;border-radius:6px;color:#42566e;text-decoration:none;font-weight:600}nav a.active{background:#e5edf8;color:#234c84}
-main{max-width:1450px;margin:auto;padding:34px 4%}h1{font-size:29px;margin:0 0 7px}p.sub{color:#65758a;margin:0 0 23px}.top{display:flex;justify-content:space-between;align-items:center;gap:15px;flex-wrap:wrap}
-.card{background:white;border:1px solid #dfe6ed;border-radius:12px;padding:22px;box-shadow:0 3px 12px #172a4010}.tablebox{overflow:auto;padding:0}
-table{width:100%;border-collapse:collapse;text-align:left}th,td{padding:14px 15px;border-bottom:1px solid #e8edf2;white-space:nowrap}th{background:#edf2f7;font-size:13px;color:#41566d}tr:last-child td{border-bottom:0}tbody tr:hover{background:#f8fafc}
-.btn,button{display:inline-block;background:#285d9c;color:white;border:0;border-radius:7px;padding:10px 16px;font:inherit;font-weight:600;text-decoration:none;cursor:pointer}.light{background:#e9eff6;color:#285d9c}.danger{background:#fff1f1;color:#ab3030}.actions{display:flex;gap:8px}.actions form{margin:0}.actions .btn,.actions button{font-size:13px;padding:7px 10px}
-.form{max-width:720px}.field{display:flex;flex-direction:column;gap:7px;margin:0 0 18px;font-weight:600}input,select{width:100%;font:inherit;padding:12px;border:1px solid #cbd6e1;background:white;border-radius:7px;color:#19283b}
-.form footer{display:flex;gap:12px;margin-top:22px}.notice{padding:14px 18px;background:#e8f5eb;color:#16603c;border-radius:8px;margin-bottom:20px}.error{background:#ffe9e9;color:#9e2727}.empty{padding:22px;color:#65758a}.count{color:#65758a;margin:0 0 14px}.pill{font-size:13px;background:#e6f4f6;color:#176a73;border-radius:20px;padding:5px 10px}
-@media(max-width:700px){header{display:block}main{padding:22px 4%}header small{display:block;margin-top:8px}nav a{padding:8px 10px}}
-`;
+const styles = fs.readFileSync(path.join(__dirname,'public','style.css'),'utf8');
+const templates = Object.fromEntries(['layout','dashboard','reports','entity-list','entity-form'].map(name=>
+  [name,fs.readFileSync(path.join(__dirname,'views',name+'.html'),'utf8')]));
+function template(name,values) {
+  return templates[name].replace(/\{\{([a-zA-Z_]+)\}\}/g, (_,key)=>String(values[key]??''));
+}
 function page(title,active,body,message='',bad=false) {
-  return '<!doctype html><html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>'+e(title)+' — Учёт сотрудников</title><style>'+css+'</style></head><body><header><strong>Учёт сотрудников</strong><small>PostgreSQL · staff</small></header><nav>'+
-    [['/','Главная'],...Object.entries(entities).map(([k,v])=>['/'+k,v.label])].map(([href,label])=>'<a href="'+href+'" class="'+(active===href?'active':'')+'">'+label+'</a>').join('')+
-    '</nav><main>'+(message?'<div class="notice '+(bad?'error':'')+'" role="alert">'+e(message)+'</div>':'')+body+'</main></body></html>';
+  const links=[['/','Обзор'],...Object.entries(entities).map(([k,v])=>['/'+k,v.label]),['/reports','Отчёты и статистика']]
+    .map(([href,label])=>'<a href="'+href+'" class="'+(active===href?'active':'')+'"'+(active===href?' aria-current="page"':'')+'>'+label+'</a>').join('');
+  return template('layout',{title:e(title),links,database:e(process.env.PGDATABASE||'staff'),body,
+     notice:message?'<div class="notice '+(bad?'error':'')+'" role="alert">'+e(message)+'</div>':''});
 }
 function table(headers, data) {
   return '<div class="card tablebox"><table><thead><tr>'+headers.map(h=>'<th>'+e(h)+'</th>').join('')+'</tr></thead><tbody>'+data.map(row=>'<tr>'+row.map(cell=>'<td>'+cell+'</td>').join('')+'</tr>').join('')+'</tbody></table>'+(data.length?'':'<div class="empty">Нет записей</div>')+'</div>';
 }
 const rub = x=>x==null?'—':Number(x).toLocaleString('ru-RU',{maximumFractionDigits:2})+' ₽';
+const number = x=>Number(x||0).toLocaleString('ru-RU');
+const metric=(label,value,detail)=>'<div class="metric"><small>'+e(label)+'</small><strong>'+e(value)+'</strong><span>'+e(detail)+'</span></div>';
+function kpis(m){
+  return '<div class="kpis">'+metric('Сотрудники',number(m.employees_total),'Назначены: '+number(m.assigned))+
+    metric('Отделы',number(m.departments_total),'Должности: '+number(m.positions_total))+
+    metric('Средний оклад',rub(m.avg_salary),'По назначенным сотрудникам')+
+    metric('Фонд окладов',rub(m.payroll),'Сумма окладов в месяц')+'</div>';
+}
+function filters(q,dep,sort,deps){
+  return '<form method="get" action="/" class="filters"><label>Поиск<input type="search" name="q" maxlength="100" placeholder="ФИО, должность или телефон" value="'+e(q)+'"></label>'+
+    '<label>Отдел<select name="dep"><option value="">Все отделы</option>'+deps.map(r=>'<option value="'+e(r.id)+'"'+(String(r.id)===dep?' selected':'')+'>'+e(r.label)+'</option>').join('')+'</select></label>'+
+    '<label>Сортировка<select name="sort">'+[['name','По ФИО'],['department','По отделу'],['salary','По окладу ↓']].map(([id,label])=>'<option value="'+id+'"'+(sort===id?' selected':'')+'>'+label+'</option>').join('')+'</select></label>'+
+    '<div class="actions"><button>Найти</button><a class="btn light" href="/">Сбросить</a></div></form>';
+}
+function directoryTable(data){
+ return table(['ФИО','Отдел','Должность','Оклад','Дата приёма','Роль','Действие'],data.map(r=>[
+  '<strong>'+e(r.fio)+'</strong><div class="muted">'+e(r.phone)+'</div>',e(r.department||'Не назначен'),e(r.position||'—'),
+  e(rub(r.salary)),e(r.hired_on||'—'),r.role?'<span class="pill">'+e(r.role)+'</span>':'—',
+  '<a class="btn light" href="/employees/'+r.employee_id+'/edit">Изменить</a>']));
+}
+function reportBody(m,deps,positions){
+ const max=Math.max(1,...deps.map(x=>Number(x.payroll)||0));
+ const bars=deps.map(x=>'<div class="chartrow"><span>'+e(x.department)+'</span><div class="track"><div class="bar" style="width:'+Math.min(100,Number(x.payroll)/max*100)+'%"></div></div><span class="amount">'+e(rub(x.payroll))+'</span></div>').join('');
+ return template('reports',{
+  kpis:kpis(m),bars:bars||'<p class="muted">Нет отделов</p>',
+  departments:table(['Отдел','Сотрудников','Руководителей','Средний оклад','Фонд окладов'],deps.map(d=>[e(d.department),e(number(d.employees_count)),e(number(d.managers_count)),e(rub(d.avg_salary)),e(rub(d.payroll))])),
+  positions:table(['Должность','Оклад','Сотрудников','Фонд окладов'],positions.map(p=>[e(p.position),e(rub(p.salary)),e(number(p.employees_count)),e(rub(p.payroll))]))
+ });
+
+}
+function csvCell(value) {
+ const text=String(value??'');
+ const safe=/^[=+@\-]/.test(text) ? "'"+text : text;
+ return '"'+safe.replace(/"/g,'""')+'"';
+}
 const keyOf = x=>String(x);
 function format(field,value,opts){
   if(value==null||value==='') return '—';
@@ -117,9 +152,11 @@ function control(field,value,opts){
   return '<input type="'+field.type+'" name="'+field.name+'" value="'+e(value)+'"'+attributes+extra+'>';
 }
 function formBody(name, cfg, record, opts, id, editing) {
-  return '<h1>'+(editing?'Редактирование':'Добавление')+'</h1><p class="sub">'+cfg.label+'</p><form method="post" class="card form" action="/'+name+'/'+(editing?id+'/edit':'new')+'"><input type="hidden" name="_token" value="'+token+'">'+
-    cfg.fields.map(field=>'<label class="field">'+e(field.label)+(field.optional?' (необязательно)':'')+control(field,record[field.name]??'',opts)+'</label>').join('')+
-    '<footer><button>Сохранить</button><a class="btn light" href="/'+name+'">Отмена</a></footer></form>';
+  return template('entity-form',{heading:editing?'Редактирование':'Добавление',label:e(cfg.label),
+    action:'/'+name+'/'+(editing?id+'/edit':'new'),token,
+    controls:cfg.fields.map(field=>'<label class="field">'+e(field.label)+(field.optional?' (необязательно)':'')+control(field,record[field.name]??'',opts)+'</label>').join(''),
+    cancel:'/'+name});
+
 }
 function validate(cfg,data){
  const values={};for(const field of cfg.fields){
@@ -134,15 +171,40 @@ function validate(cfg,data){
   values[field.name]=v;
  }return values;
 }
-function send(res,html,status=200){res.writeHead(status,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"});res.end(html);}
+function send(res,html,status=200){res.writeHead(status,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'; style-src 'self' 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"});res.end(html);}
 function redirect(res,url){res.writeHead(303,{Location:url});res.end();}
 async function readForm(req){let raw='';for await(const chunk of req){raw+=chunk;if(raw.length>16000)throw new Error('FIELD: Слишком большой запрос.');}return new URLSearchParams(raw);}
 const server=http.createServer(async(req,res)=>{
- const url=new URL(req.url,'http://127.0.0.1'); const segments=url.pathname.split('/').filter(Boolean);const name=segments[0],cfg=entities[name];const msg=url.searchParams.get('ok')?'Изменения сохранены.':'';
+ const url=new URL(req.url,'http://127.0.0.1'); const segments=url.pathname.split('/').filter(Boolean);const name=segments[0],cfg=Object.hasOwn(entities,name)?entities[name]:null;const msg=url.searchParams.get('ok')?'Изменения сохранены.':'';
  try{
+ if(req.method==='GET'&&url.pathname==='/style.css'){
+   res.writeHead(200,{'Content-Type':'text/css; charset=utf-8','Cache-Control':'no-cache','X-Content-Type-Options':'nosniff'});
+   return res.end(styles);
+ }
  if(req.method==='GET'&&!name){
-   const data=await rows(join);
-   return send(res,page('Главная','/','<h1>Список сотрудников</h1><p class="sub">Отделы, должности, оклады и роли</p><p class="count">Всего сотрудников: '+data.length+'</p>'+table(['ФИО','Отдел','Должность','Оклад','Дата приёма','Роль'],data.map(r=>[e(r.fio),e(r.department||'Не назначен'),e(r.position||'—'),e(rub(r.salary)),e(r.hired_on||'—'),e(r.role||'—')]))));
+   const q=(url.searchParams.get('q')||'').trim().slice(0,100);
+   const rawDep=url.searchParams.get('dep')||'';
+   const dep=/^\d{1,9}$/.test(rawDep)?rawDep:'';
+   const sorts={name:'fio',department:'department NULLS LAST, fio',salary:'salary DESC NULLS LAST, fio'};
+   const rawSort=url.searchParams.get('sort')||'name';
+   const sort=Object.hasOwn(sorts,rawSort)?rawSort:'name';
+   const [data,metrics,deps]=await Promise.all([
+      rows("SELECT * FROM search_staff(:'q', NULLIF(:'dep','')::integer) ORDER BY "+sorts[sort],{q,dep}),
+      rows(metricsQuery),rows(refQueries.departments)]);
+   const html=template('dashboard',{kpis:kpis(metrics[0]),filters:filters(q,dep,sort,deps),
+     found:data.length,total:e(metrics[0].employees_total),directory:directoryTable(data)});
+
+   return send(res,page('Обзор','/',html,msg));
+ }
+ if(req.method==='GET'&&name==='reports'&&segments.length===1){
+   const [metrics,deps,positions]=await Promise.all([rows(metricsQuery),rows(departmentQuery),rows(positionQuery)]);
+   return send(res,page('Отчёты','/reports',reportBody(metrics[0],deps,positions)));
+ }
+ if(req.method==='GET'&&name==='reports'&&segments.length===2&&segments[1]==='export'){
+   const deps=await rows(departmentQuery);
+   const csv=[['Отдел','Сотрудников','Руководителей','Средний оклад','Фонд окладов'],...deps.map(d=>[d.department,d.employees_count,d.managers_count,d.avg_salary,d.payroll])].map(r=>r.map(csvCell).join(';')).join('\r\n');
+   res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8','Content-Disposition':'attachment; filename="department-report.csv"','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+   return res.end('\uFEFF'+csv+'\r\n');
  }
  if(!cfg||segments.length>3)return send(res,page('Не найдено','/','<h1>Страница не найдена</h1>'),404);
  const editing=segments[2]==='edit', deleting=segments[2]==='delete', creating=segments[1]==='new'&&segments.length===2;
@@ -150,8 +212,11 @@ const server=http.createServer(async(req,res)=>{
  if((editing||deleting)&&!/^\d+$/.test(id))return send(res,page('Ошибка','/'+name,'<h1>Неверный номер записи</h1>'),400);
  if(req.method==='GET'&&segments.length===1){
    const data=await rows('SELECT * FROM '+name+' ORDER BY '+cfg.key), opts=await optionsFor(cfg);
-   const html='<div class="top"><div><h1>'+cfg.label+'</h1><p class="sub">'+name+'</p></div><a class="btn" href="/'+name+'/new">+ Добавить запись</a></div><p class="count">Записей: '+data.length+'</p>'+
-   table([...(cfg.key==='id'?['ID']:[]),...cfg.fields.map(f=>f.label),'Действия'],data.map(r=>[...(cfg.key==='id'?[e(r.id)]:[]),...cfg.fields.map(f=>e(format(f,r[f.name],opts))),'<div class="actions"><a class="btn light" href="/'+name+'/'+r[cfg.key]+'/edit">Изменить</a><a class="btn danger" href="/'+name+'/'+r[cfg.key]+'/delete">Удалить</a></div>']));
+   const html=template('entity-list',{heading:e(cfg.label),create:'/'+name+'/new',count:data.length,
+     records:table([...(cfg.key==='id'?['ID']:[]),...cfg.fields.map(f=>f.label),'Действия'],data.map(r=>[
+        ...(cfg.key==='id'?[e(r.id)]:[]),...cfg.fields.map(f=>e(format(f,r[f.name],opts))),
+        '<div class="actions"><a class="btn light" href="/'+name+'/'+r[cfg.key]+'/edit">Изменить</a><a class="btn danger" href="/'+name+'/'+r[cfg.key]+'/delete">Удалить</a></div>']))});
+
    return send(res,page(cfg.label,'/'+name,html,msg));
  }
  if(req.method==='GET'&&(creating||editing||deleting)){
@@ -178,6 +243,6 @@ const server=http.createServer(async(req,res)=>{
    }
  }
  return send(res,page('Не найдено','/','<h1>Страница не найдена</h1>'),404);
- }catch(err){console.error(err.message);send(res,page('Ошибка подключения','/','<h1>Не удалось загрузить данные</h1><p>Проверьте, запущен ли PostgreSQL и существует ли база staff.</p><a class="btn light" href="/">Повторить</a>',errorText(err),true),500);}
+ }catch(err){console.error(err.message);send(res,page('Ошибка подключения','/','<h1>Не удалось загрузить данные</h1><p>Проверьте, запущен ли PostgreSQL, существует ли база staff и выполнен ли analytics.sql.</p><a class="btn light" href="/">Повторить</a>',errorText(err),true),500);}
 });
 server.listen(PORT,'127.0.0.1',()=>console.log('Откройте http://127.0.0.1:'+PORT+' (для остановки Ctrl+C)'));

@@ -1,0 +1,10 @@
+<h1>{{heading}}</h1>
+<p class="sub">{{label}}</p>
+<form method="post" class="card form" action="{{action}}">
+  <input type="hidden" name="_token" value="{{token}}">
+  {{controls}}
+  <footer>
+    <button>Сохранить</button>
+    <a class="btn light" href="{{cancel}}">Отмена</a>
+  </footer>
+</form>
